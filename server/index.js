@@ -447,7 +447,21 @@ app.get('/api/matching/recommendations', (req,res) => {
   success(res, rows.map(s => ({...s, match:calculateMatch(profile || {},s)})).sort((a,b)=>b.match.score-a.match.score).slice(0,6))
 })
 app.post('/api/matching/calculate', (req,res) => success(res,calculateMatch(req.body.profile || {},req.body.startup || {})))
+function getSharedCityPersonalisation(candidateLocation, headquarters, companyName) {
+  const getCity = value =>
+    String(value || '').split(',')[0].trim().toLowerCase()
 
+  const candidateCity = getCity(candidateLocation)
+  const companyCity = getCity(headquarters)
+
+  if (!candidateCity || !companyCity || candidateCity !== companyCity) {
+    return ''
+  }
+
+  const displayCity = String(candidateLocation).split(',')[0].trim()
+
+  return `I noticed ${companyName} is headquartered in ${displayCity}. As someone based here, I am particularly interested in the opportunity to contribute to a company in my city.`
+}
 function generateEmail(profile, startup, template = 'Internship inquiry') {
   const matches = calculateMatch(profile, startup)
 
@@ -492,14 +506,20 @@ function generateEmail(profile, startup, template = 'Internship inquiry') {
   const projectLine = project
     ? `One project I have worked on is ${project}. It gave me practical experience that I would be keen to build upon.`
     : ''
+    const locationLine = getSharedCityPersonalisation(
+  profile.location,
+  startup.headquarters,
+  companyName
+)
 
   const body = [
     greeting,
     '',
     introduction,
     '',
-    skillsLine,
+        skillsLine,
     projectLine,
+    locationLine,
     '',
     `I would appreciate the opportunity to learn whether there are any internship or entry-level opportunities at ${companyName}. I would be happy to share my resume and discuss how my skills could contribute to your team.`,
     '',
@@ -512,11 +532,18 @@ function generateEmail(profile, startup, template = 'Internship inquiry') {
   return {
     subject,
     body,
-    personalisation_reasons: skills.length
-      ? `Based on your profile skills: ${skills.join(', ')}. Company and role details should be verified before sending.`
-      : `Based on your interest in ${industry}. Company and role details should be verified before sending.`,
-    template_type: template
+  personalisation_reasons: [
+  skills.length
+    ? `Based on your profile skills: ${skills.join(', ')}.`
+    : `Based on your interest in ${industry}.`,
+  locationLine
+    ? `Location relevance: ${companyName} is headquartered in ${String(profile.location).split(',')[0].trim()}.`
+    : '',
+  'Company and role details should be verified before sending.'
+].filter(Boolean).join(' '),
+
   }
+  
 }
 
 app.post('/api/emails/generate', (req, res) => {

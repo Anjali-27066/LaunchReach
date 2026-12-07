@@ -43,12 +43,35 @@ describe('LaunchReach API', () => {
     expect(updated.status).toBe(200)
     expect(updated.body.data.status).toBe('Replied')
   })
-  it('generates and persists an email draft', async () => {
-    const generated = await request(app).post('/api/emails/generate').send({ startup_id:1 })
-    expect(generated.status).toBe(200)
-    const saved = await request(app).post('/api/emails').send({ startup_id:1, subject:generated.body.data.subject, body:generated.body.data.body })
-    expect(saved.status).toBe(201)
-  })
+it('generates location-aware email personalisation only for matching cities', async () => {
+  const darwinbox = await request(app)
+    .post('/api/emails/generate')
+    .send({ startup_id: 10 })
+
+  expect(darwinbox.status).toBe(200)
+  expect(darwinbox.body.data.body).toContain(
+    'Darwinbox is headquartered in Hyderabad'
+  )
+
+  const razorpay = await request(app)
+    .post('/api/emails/generate')
+    .send({ startup_id: 1 })
+
+  expect(razorpay.status).toBe(200)
+  expect(razorpay.body.data.body).not.toContain(
+    'As someone based here'
+  )
+
+  const saved = await request(app)
+    .post('/api/emails')
+    .send({
+      startup_id: 10,
+      subject: darwinbox.body.data.subject,
+      body: darwinbox.body.data.body
+    })
+
+  expect(saved.status).toBe(201)
+})
   it('restricts test sending to the candidate email', async () => {
     const blocked = await request(app).post('/api/emails/test-send').send({ to:'other@example.com' })
     expect(blocked.status).toBe(400)
