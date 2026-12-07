@@ -7,6 +7,7 @@ import dns from 'node:dns/promises'
 import nodemailer from 'nodemailer'
 import { fileURLToPath } from 'node:url'
 import 'dotenv/config'
+import { Resend } from 'resend'
 
 import { createRequire } from 'node:module'
 import { createDatabase } from './db.js'
@@ -719,6 +720,7 @@ app.delete('/api/emails/:id',(req,res)=>{
   success(res,{deleted:true})
 })
 
+
 app.post('/api/emails/test-send', async (req, res, next) => {
   try {
     const profile = profileFor(req.body.user_id || 1)
@@ -734,21 +736,6 @@ app.post('/api/emails/test-send', async (req, res, next) => {
         error: {
           message: 'Test send is restricted to the email on your candidate profile.'
         }
-      })
-    }
-
-    const {
-      SMTP_HOST,
-      SMTP_PORT = '587',
-      SMTP_USER,
-      SMTP_PASS,
-      SMTP_FROM
-    } = process.env
-
-    if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
-      return res.status(503).json({
-        success: false,
-        error: { message: 'SMTP is not configured on this server.' }
       })
     }
 
@@ -770,14 +757,51 @@ app.post('/api/emails/test-send', async (req, res, next) => {
       })
     }
 
+    if (process.env.RESEND_API_KEY) {
+      const resend = new Resend(process.env.RESEND_API_KEY)
+
+      const { data, error } = await resend.emails.send({
+        from: 'LaunchReach <onboarding@resend.dev>',
+        to: [profile.email],
+        subject: `[TEST] ${subject}`,
+        text: body
+      })
+
+      if (error) {
+        return res.status(502).json({
+          success: false,
+          error: { message: error.message || 'Resend email failed.' }
+        })
+      }
+
+      return success(res, {
+        simulated: false,
+        message: `Test email accepted by Resend for ${profile.email}.`,
+        email_id: data?.id,
+        status: 'Test Sent'
+      })
+    }
+
+    const {
+      SMTP_HOST,
+      SMTP_PORT = '587',
+      SMTP_USER,
+      SMTP_PASS,
+      SMTP_FROM
+    } = process.env
+
+    if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+      return res.status(503).json({
+        success: false,
+        error: { message: 'No email provider is configured.' }
+      })
+    }
+
     const transporter = nodemailer.createTransport({
       host: SMTP_HOST,
       port: Number(SMTP_PORT),
       secure: Number(SMTP_PORT) === 465,
-      auth: {
-        user: SMTP_USER,
-        pass: SMTP_PASS
-      }
+      auth: { user: SMTP_USER, pass: SMTP_PASS }
     })
 
     await transporter.sendMail({
@@ -787,7 +811,7 @@ app.post('/api/emails/test-send', async (req, res, next) => {
       text: body
     })
 
-    success(res, {
+    return success(res, {
       simulated: false,
       message: `Test email sent to ${profile.email}.`,
       status: 'Test Sent'
