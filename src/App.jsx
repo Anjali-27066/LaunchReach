@@ -818,7 +818,11 @@ const [checkingEmails,setCheckingEmails]=useState({})
   const testSend=async()=>{
     const profile=await api.get('/profile')
     if(!profile.data.data?.email){setTestMessage('Add your email in My Profile before test sending.');return}
-    const result=await api.post('/emails/test-send',{to:profile.data.data.email})
+    const result=await api.post('/emails/test-send',{
+  to: profile.data.data.email,
+  subject: email.subject,
+  body: email.body
+})
     setTestMessage(result.data.data.message)
   }
   const addOutreach=async()=>{await api.post('/outreach',{startup_id:id,founder_name:startup.founder_name||'Unverified founder',email_subject:email?.subject||'',status:'Draft'});alert('Added to outreach tracker')}
@@ -1081,8 +1085,10 @@ const navigateDraft = async (direction) => {
       }
 
       const response = await api.post('/emails/test-send', {
-        to: profile.data.data.email
-      })
+  to: profile.data.data.email,
+  subject: selected.subject,
+  body: selected.body
+})
 
       setMessage(response.data.data.message)
     } catch (error) {

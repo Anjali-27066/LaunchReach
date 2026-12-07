@@ -3,14 +3,16 @@ import cors from 'cors'
 import multer from 'multer'
 import path from 'node:path'
 import fs from 'node:fs'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import dns from 'node:dns/promises'
+import nodemailer from 'nodemailer'
+import { fileURLToPath } from 'node:url'
+import 'dotenv/config'
 
-const execFileAsync = promisify(execFile)
 import { createRequire } from 'node:module'
 import { createDatabase } from './db.js'
 import { seedDatabase } from './seed.js'
 import { calculateMatch } from './matching.js'
+dns.setServers(['1.1.1.1', '8.8.8.8'])
 
 const require = createRequire(import.meta.url)
 let pdfParse = null
@@ -31,36 +33,24 @@ async function checkFounderEmail(email) {
 
   const domain = normalized.split('@')[1]
 
-  // Restrict domain characters before passing them to PowerShell.
   if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i.test(domain)) {
     return { status: 'invalid_syntax', reason: 'Invalid email domain' }
   }
 
   try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `Resolve-DnsName -Name '${domain}' -Type MX -ErrorAction Stop | Out-String`
-      ],
-      { timeout: 10000, windowsHide: true }
-    )
-
-    if (!stdout.trim()) {
-      return { status: 'no_mx', reason: 'No MX records found' }
-    }
-
+    const records = await dns.resolveMx(domain)
+    if (!records.length) return { status: 'no_mx', reason: 'No MX records found' }
     return {
       status: 'domain_valid',
-      reason: 'Domain has MX records; mailbox existence is not confirmed'
+      reason: 'Domain has MX records; mailbox existence is not confirmed',
+      mx: records.sort((a, b) => a.priority - b.priority).slice(0, 3).map(r => r.exchange)
     }
-  } catch {
-    return {
-      status: 'unavailable',
-      reason: 'DNS lookup failed or could not be completed'
+    } catch (err) {
+    console.error('MX lookup error:', err.code, err.message)
+    if (err.code === 'ENODATA' || err.code === 'ENOTFOUND') {
+      return { status: 'no_mx', reason: 'No MX records found' }
     }
+    return { status: 'unavailable', reason: 'DNS lookup could not be completed' }
   }
 }
 
@@ -728,11 +718,85 @@ app.delete('/api/emails/:id',(req,res)=>{
   db.prepare('DELETE FROM email_drafts WHERE id=?').run(req.params.id)
   success(res,{deleted:true})
 })
-app.post('/api/emails/test-send',(req,res)=>{
-  const profile=profileFor(req.body.user_id || 1)
-  if(!profile?.email||typeof req.body.to!=='string'||req.body.to.trim().toLowerCase()!==String(profile.email).trim().toLowerCase())return res.status(400).json({success:false,error:{message:'Test send is restricted to the email on your candidate profile.'}})
-  success(res,{simulated:true,message:`Test send simulated to ${req.body.to}. No real email was sent.`,status:'Test Sent'})
+
+app.post('/api/emails/test-send', async (req, res, next) => {
+  try {
+    const profile = profileFor(req.body.user_id || 1)
+
+    if (
+      !profile?.email ||
+      typeof req.body.to !== 'string' ||
+      req.body.to.trim().toLowerCase() !==
+        String(profile.email).trim().toLowerCase()
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          message: 'Test send is restricted to the email on your candidate profile.'
+        }
+      })
+    }
+
+    const {
+      SMTP_HOST,
+      SMTP_PORT = '587',
+      SMTP_USER,
+      SMTP_PASS,
+      SMTP_FROM
+    } = process.env
+
+    if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+      return res.status(503).json({
+        success: false,
+        error: { message: 'SMTP is not configured on this server.' }
+      })
+    }
+
+    let { subject, body } = req.body
+
+    if ((!subject || !body) && req.body.draft_id) {
+      const draft = db.prepare(
+        'SELECT subject, body FROM email_drafts WHERE id=?'
+      ).get(req.body.draft_id)
+
+      subject = subject || draft?.subject
+      body = body || draft?.body
+    }
+
+    if (!subject?.trim() || !body?.trim()) {
+      return res.status(400).json({
+        success: false,
+        error: { message: 'Subject and body are required.' }
+      })
+    }
+
+    const transporter = nodemailer.createTransport({
+      host: SMTP_HOST,
+      port: Number(SMTP_PORT),
+      secure: Number(SMTP_PORT) === 465,
+      auth: {
+        user: SMTP_USER,
+        pass: SMTP_PASS
+      }
+    })
+
+    await transporter.sendMail({
+      from: SMTP_FROM || SMTP_USER,
+      to: profile.email,
+      subject: `[TEST] ${subject}`,
+      text: body
+    })
+
+    success(res, {
+      simulated: false,
+      message: `Test email sent to ${profile.email}.`,
+      status: 'Test Sent'
+    })
+  } catch (error) {
+    next(error)
+  }
 })
+
 
 app.get('/api/outreach',(req,res)=>{
   let rows=db.prepare(`SELECT o.*, s.company_name FROM outreach_records o LEFT JOIN startups s ON s.id=o.startup_id WHERE o.user_id=? ORDER BY o.updated_at DESC`).all(req.query.userId || 1)
@@ -802,6 +866,16 @@ app.get('/api/dashboard/activity',(req,res)=>{
   const rows=db.prepare('SELECT * FROM activity_logs WHERE user_id=? ORDER BY created_at DESC LIMIT 8').all(req.query.userId||1)
   success(res,rows)
 })
+const distDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist')
+
+if (fs.existsSync(path.join(distDir, 'index.html'))) {
+  app.use(express.static(distDir))
+  app.use((req, res, next) =>
+    req.method === 'GET' && !req.path.startsWith('/api')
+      ? res.sendFile(path.join(distDir, 'index.html'))
+      : next()
+  )
+}
 
 app.use((err, req, res, _next) => {
   console.error('API ERROR:', err.stack || err)
